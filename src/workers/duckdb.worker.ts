@@ -3,8 +3,8 @@ import type { WorkerRequest, WorkerResponse, ColumnInfo, ColumnProfile } from ".
 
 let db: duckdb.AsyncDuckDB | null = null;
 let conn: duckdb.AsyncDuckDBConnection | null = null;
-let _fileSeq = 0;
-let _prevPath: string | null = null;
+let fileSequence = 0;
+let activeFilePath: string | null = null;
 
 function post(msg: WorkerResponse) {
   self.postMessage(msg);
@@ -21,20 +21,32 @@ async function initDuckDB() {
   conn = await db.connect();
 }
 
+function releaseFile(db: duckdb.AsyncDuckDB, path: string) {
+  return db.dropFile(path).catch((error) => {
+    console.warn(`Could not release Parquet file at ${path}`, error);
+  });
+}
+
 async function loadParquet(buffer: ArrayBuffer) {
   if (!db || !conn) throw new Error("DuckDB not initialized");
-  const bytes = new Uint8Array(buffer);
-  // Use a unique path each load — re-registering the same path throws in DuckDB WASM
-  const path = `/data_${++_fileSeq}.parquet`;
-  await db.registerFileBuffer(path, bytes);
-  await conn.query(
-    `CREATE OR REPLACE VIEW data AS SELECT * FROM read_parquet('${path}')`
-  );
-  // Drop the previous file buffer now that the view points to the new one
-  if (_prevPath) {
-    try { await db.dropFile(_prevPath); } catch (_) {}
+
+  // Give each buffer a fresh path so DuckDB reads the new file's metadata.
+  const path = `/data_${++fileSequence}.parquet`;
+  await db.registerFileBuffer(path, new Uint8Array(buffer));
+  try {
+    await conn.query(
+      `CREATE OR REPLACE VIEW data AS SELECT * FROM read_parquet('${path}')`
+    );
+  } catch (error) {
+    await releaseFile(db, path);
+    throw error;
   }
-  _prevPath = path;
+
+  const previousFilePath = activeFilePath;
+  activeFilePath = path;
+  if (previousFilePath) {
+    await releaseFile(db, previousFilePath);
+  }
 }
 
 async function runQuery(sql: string) {
