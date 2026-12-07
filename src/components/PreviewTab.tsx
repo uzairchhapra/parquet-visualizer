@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Box,
   Typography,
@@ -28,13 +28,14 @@ export default function PreviewTab({
   rowCount,
   filename = "data",
 }: Props) {
-  const [selectedCols, setSelectedCols] = useState<string[]>(columns);
+  const [previousColumns, setPreviousColumns] = useState(columns);
+  const [selectedCols, setSelectedCols] = useState(columns);
   const [exportAnchor, setExportAnchor] = useState<null | HTMLElement>(null);
 
-  // Reset selection whenever a new file is loaded
-  useEffect(() => {
+  if (columns !== previousColumns) {
+    setPreviousColumns(columns);
     setSelectedCols(columns);
-  }, [columns]);
+  }
 
   const allSelected = selectedCols.length === columns.length;
 
