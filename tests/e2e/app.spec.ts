@@ -5,10 +5,9 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "url";
 import path from "path";
 
-const FIXTURE = path.resolve(
-  fileURLToPath(import.meta.url),
-  "../../fixtures/weather.parquet"
-);
+const FIXTURE_DIR = fileURLToPath(new URL("../fixtures/", import.meta.url));
+const FIXTURE = path.join(FIXTURE_DIR, "weather.parquet");
+const REPLACEMENT_FIXTURE = path.join(FIXTURE_DIR, "replacement.parquet");
 const require = createRequire(import.meta.url);
 
 test.beforeEach(async ({ context }) => {
@@ -30,11 +29,11 @@ test.beforeEach(async ({ context }) => {
 
 // Helper: wait for DuckDB to be ready, then upload the fixture file.
 // DuckDB init is complete when the file input is no longer disabled.
-async function loadFile(page: Page) {
+async function loadFile(page: Page, fixturePath = FIXTURE) {
   const input = page.locator('input[type="file"][accept=".parquet"]');
   // Wait for the input to become enabled (DuckDB initialized)
   await expect(input).toBeEnabled({ timeout: 30_000 });
-  await input.setInputFiles(FIXTURE);
+  await input.setInputFiles(fixturePath);
   // Wait for the tab bar to appear (file loaded successfully)
   await expect(page.getByRole("tab", { name: "Preview" })).toBeVisible({
     timeout: 30_000,
@@ -43,6 +42,11 @@ async function loadFile(page: Page) {
   await expect(page.locator(".MuiDataGrid-row").first()).toBeVisible({
     timeout: 20_000,
   });
+}
+
+async function resetFile(page: Page) {
+  await page.locator(".MuiChip-deleteIcon").click();
+  await expect(page.getByText(/drop your .parquet file here/i)).toBeVisible();
 }
 
 // ─────────────────────────────────────────────
@@ -102,11 +106,59 @@ test.describe("file loading", () => {
   test("reset button returns to landing page", async ({ page }) => {
     await page.goto("/");
     await loadFile(page);
-    // MUI chip delete button has the MuiChip-deleteIcon class
-    await page.locator(".MuiChip-deleteIcon").click();
-    await expect(
-      page.getByText(/drop your .parquet file here/i)
-    ).toBeVisible();
+    await resetFile(page);
+  });
+
+  test("shows the replacement file's data after resetting without a refresh", async ({ page }) => {
+    await page.goto("/");
+    await loadFile(page);
+    await expect(page.getByRole("columnheader", { name: "MinTemp" })).toBeVisible();
+
+    await resetFile(page);
+    await loadFile(page, REPLACEMENT_FIXTURE);
+
+    await expect(page.getByText(/replacement\.parquet/)).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "reload_marker" })).toBeVisible();
+    await expect(page.getByRole("gridcell", { name: "second upload" })).toBeVisible();
+  });
+
+  test("releases the previous file buffer after loading a replacement", async ({ page }) => {
+    await page.goto("/");
+    await loadFile(page);
+    await resetFile(page);
+    await loadFile(page, REPLACEMENT_FIXTURE);
+
+    await page.getByRole("tab", { name: "Query" }).click();
+    await page.locator("textarea").first().fill(
+      "SELECT * FROM read_parquet('/data_1.parquet') LIMIT 1;"
+    );
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByText(/no files found.*\/data_1\.parquet/i)).toBeVisible();
+  });
+
+  test("loads a valid file after rejecting an invalid replacement", async ({ page }) => {
+    await page.goto("/");
+    await loadFile(page);
+    await resetFile(page);
+
+    const input = page.locator('input[type="file"][accept=".parquet"]');
+    await expect(input).toBeEnabled();
+    await input.setInputFiles({
+      name: "invalid.parquet",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.from("This is not a Parquet file."),
+    });
+    await expect(page.getByRole("alert")).toContainText(/parquet/i);
+
+    await loadFile(page, REPLACEMENT_FIXTURE);
+    await expect(page.getByRole("gridcell", { name: "second upload" })).toBeVisible();
+
+    await page.getByRole("tab", { name: "Query" }).click();
+    await page.locator("textarea").first().fill(
+      "SELECT * FROM read_parquet('/data_2.parquet') LIMIT 1;"
+    );
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByText(/no files found.*\/data_2\.parquet/i)).toBeVisible();
   });
 });
 
@@ -258,4 +310,19 @@ test.describe("query tab", () => {
     expect(download.suggestedFilename()).toBe("query-result.csv");
     expect(await readFile(await download.path(), "utf8")).toBe("answer\r\n42");
   });
+});
+
+test.describe("compression support", () => {
+  const codecs = ["brotli", "gzip", "lz4", "snappy", "uncompressed", "zstd"];
+
+  for (const codec of codecs) {
+    test(`loads weather_${codec}.parquet`, async ({ page }) => {
+      await page.goto("/");
+      await loadFile(page, path.join(FIXTURE_DIR, `weather_${codec}.parquet`));
+      await expect(page.getByText(/\d+ of \d+ rows/i)).toBeVisible();
+      await expect(
+        page.getByRole("columnheader", { name: "MinTemp" })
+      ).toBeVisible();
+    });
+  }
 });
