@@ -1,4 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
+import { PACKAGE_VERSION } from "@duckdb/duckdb-wasm";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "url";
 import path from "path";
 
@@ -6,6 +9,24 @@ const FIXTURE = path.resolve(
   fileURLToPath(import.meta.url),
   "../../fixtures/weather.parquet"
 );
+const require = createRequire(import.meta.url);
+
+test.beforeEach(async ({ context }) => {
+  // Run the real DuckDB worker and WASM from the locked npm package.
+  await context.route(
+    `https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@${PACKAGE_VERSION}/dist/duckdb-*`,
+    (route) => {
+      const filename = path.posix.basename(new URL(route.request().url()).pathname);
+      return route.fulfill({
+        path: require.resolve(`@duckdb/duckdb-wasm/dist/${filename}`),
+        headers: { "access-control-allow-origin": "*" },
+      });
+    }
+  );
+  await context.route("https://fonts.googleapis.com/**", (route) =>
+    route.fulfill({ contentType: "text/css", body: "" })
+  );
+});
 
 // Helper: wait for DuckDB to be ready, then upload the fixture file.
 // DuckDB init is complete when the file input is no longer disabled.
@@ -116,6 +137,17 @@ test.describe("preview tab", () => {
     // PreviewTab renders "{N} of {total} rows · {cols} of {total} cols"
     await expect(page.getByText(/\d+ of \d+ rows/i)).toBeVisible();
   });
+
+  test("toggles a preview column", async ({ page }) => {
+    const column = page.getByRole("columnheader", { name: "MinTemp" });
+    const filter = page.getByRole("button", { name: "MinTemp", exact: true });
+
+    await expect(column).toBeVisible();
+    await filter.click();
+    await expect(column).toHaveCount(0);
+    await filter.click();
+    await expect(column).toBeVisible();
+  });
 });
 
 // ─────────────────────────────────────────────
@@ -141,7 +173,22 @@ test.describe("schema tab", () => {
 });
 
 // ─────────────────────────────────────────────
-// 5. Query tab
+// 5. Profile tab
+// ─────────────────────────────────────────────
+test("profiles the columns in the Parquet file", async ({ page }) => {
+  await page.goto("/");
+  await loadFile(page);
+  await page.getByRole("tab", { name: "Profile" }).click();
+
+  await expect(page.getByText(/total rows: [\d,]+/i)).toBeVisible();
+  await expect(page.getByText("MinTemp", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("cell", { name: "Min", exact: true }).first()
+  ).toBeVisible();
+});
+
+// ─────────────────────────────────────────────
+// 6. Query tab
 // ─────────────────────────────────────────────
 test.describe("query tab", () => {
   test.beforeEach(async ({ page }) => {
@@ -193,5 +240,22 @@ test.describe("query tab", () => {
     await expect(page.getByText(/1 row returned/i)).toBeVisible({
       timeout: 15_000,
     });
+  });
+
+  test("exports the query result as CSV", async ({ page }) => {
+    await page.locator("textarea").first().fill("SELECT 42 AS answer;");
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(
+      page.getByRole("gridcell", { name: "42", exact: true })
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Export", exact: true }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("menuitem", { name: "Export as CSV" }).click(),
+    ]);
+
+    expect(download.suggestedFilename()).toBe("query-result.csv");
+    expect(await readFile(await download.path(), "utf8")).toBe("answer\r\n42");
   });
 });

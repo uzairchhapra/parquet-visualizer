@@ -19,7 +19,7 @@ cd parquet-visualizer
 nvm use 24
 
 # 3. Install dependencies
-npm install
+npm ci
 
 # 4. Start the dev server
 npm run dev
@@ -32,6 +32,8 @@ npm run typecheck    # TypeScript type checking
 npm run lint         # ESLint
 npm run format       # Prettier (auto-fix)
 npm run build        # Production build
+npx playwright install chromium
+npx playwright test  # Browser tests against the production build
 ```
 
 The dev server opens at http://localhost:5173. You'll need a `.parquet` file to test with — sample files are available at [DuckDB's test data](https://duckdb.org/docs/data/parquet/overview) or generate one with Python:
@@ -61,11 +63,17 @@ src/
 1. Create a branch: `git checkout -b feat/my-feature` or `fix/my-bug`
 2. Make your changes and ensure all checks pass:
    ```bash
-   npm run typecheck && npm run lint && npm run build
+   npm run typecheck && npm run lint && npm run build && npx playwright test
    ```
 3. Commit with a clear message: `feat: add column search in schema view`
 4. Push and open a PR against `main`
 5. Fill out the PR template
+
+## Dependency maintenance
+
+- Dependabot groups npm patch and minor updates weekly and GitHub Actions updates monthly. Review major npm upgrades in their own PRs.
+- Include `package-lock.json` with npm dependency changes. The required `Typecheck · Lint · Build` check installs it with `npm ci` and runs Playwright against the production build.
+- If updates stall, check **Insights → Dependency graph → Dependabot → Recent update jobs**. Review stale update PRs and use **Check for updates** to rerun a package manager's check.
 
 ## Commit Style
 
